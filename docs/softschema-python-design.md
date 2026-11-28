@@ -21,6 +21,7 @@ core package.
 | Module | Purpose |
 | --- | --- |
 | `softschema.models` | Contract, metadata, status, profile, and warning models |
+| `softschema.collection` | Bounded filesystem and caller-owned reader scans; see [Collection Design](softschema-collection-design.md#reader-contract) |
 | `softschema.registry` | In-memory collection that resolves contracts by id |
 | `softschema.validate` | Envelope resolution, structural validation, semantic validation, and artifact validation |
 | `softschema.canonicalize` | Canonical JSON Schema profile shared with the TypeScript port |

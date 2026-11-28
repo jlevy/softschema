@@ -1,13 +1,19 @@
 /** Public API for softschema. Targets Node.js / Bun runtimes (uses `node:` builtins transitively). */
 export {
+  type CollectionFile,
+  type CollectionListing,
   type CollectionOptions,
+  type CollectionReader,
+  type CollectionReaderOptions,
   type CollectionRecord,
   type CollectionScan,
   type CollectionSchema,
   collectionFromSnapshotJson,
   collectionSnapshotJson,
   collectionSummary,
+  type ScanProblem,
   scanCollection,
+  scanCollectionReader,
 } from "./collection.js";
 export {
   type CompileOptions,
