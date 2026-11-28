@@ -94,6 +94,7 @@ describe("library entrypoint (issue #16)", () => {
       "repairYamlText",
       "resolveBoundSchema",
       "scanCollection",
+      "scanCollectionReader",
       "softField",
       "validateArtifact",
       "validateSemantic",
@@ -114,6 +115,10 @@ describe("library entrypoint (issue #16)", () => {
     for (const sym of [
       "validateArtifact",
       "parseSchemaMetadata",
+      "scanCollectionReader",
+      "CollectionFile",
+      "CollectionListing",
+      "CollectionReader",
       "SchemaMetadata",
       "Contract",
       "ArtifactValidationResult",
