@@ -1,0 +1,19 @@
+---
+type: is
+id: is-01m8hmvv2m7fedqtpvvreeajx0
+title: Scan collections through a bounded reader interface
+kind: feature
+status: in_progress
+priority: 1
+version: 2
+spec_path: docs/softschema-collection-design.md
+delegate: codex@spud10.local
+labels: []
+dependencies: []
+hold: null
+hold_until: null
+created_at: 2026-11-28T17:57:19.058Z
+updated_at: 2026-11-28T17:57:52.143Z
+started_at: 2026-11-28T17:57:52.131Z
+---
+Add matching Python and TypeScript public reader-backed collection scans for caller-owned immutable content sources. Preserve filesystem scan behavior, bounded reads, opaque revisions, refresh membership semantics, and incomplete-discovery binding. No Git or provider implementation belongs in SoftSchema. This is the upstream prerequisite for Metabrowser mb-c0j0.
