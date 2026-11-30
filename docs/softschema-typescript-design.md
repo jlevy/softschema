@@ -226,6 +226,7 @@ and the proposed optional library operations for large trees.
 | `Contracts` | `Contracts` | `register`/`resolve`/`all`; dup-id error |
 | `SchemaView` / `FieldInfo` | `SchemaView` / `FieldInfo` | same navigation and filters |
 | `scan_collection` | `scanCollection` | same eager scan semantics and shared CLI summary, with runtime-local snapshot formats |
+| `scan_collection_reader` | `scanCollectionReader` | same synchronous [reader contract](softschema-collection-design.md#reader-contract), opaque file fingerprints, and incomplete-discovery semantics |
 | `SoftField` | `softField` | same emitted `x-softschema` block and omit-empty rules |
 | `parse_schema_metadata` | `parseSchemaMetadata` | same accepted shapes and errors |
 | `SchemaMetadata` | `SchemaMetadata` | quartet: `contract_id`/`schema_ref`/`envelope`/`status` (Python); `contractId`/`schema`/`envelope`/`status` (TS); serialized as `{contract, envelope, schema, status}` |

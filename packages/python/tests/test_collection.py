@@ -37,7 +37,7 @@ def test_refresh_rebinds_without_rereading_the_payload(
     paths: list[str] = []
     read = collection._read  # pyright: ignore[reportPrivateUsage]
 
-    def observed(path: Path, status: os.stat_result, limit: int) -> str:
+    def observed(path: Path, status: os.stat_result, limit: int) -> bytes:
         paths.append(path.name)
         return read(path, status, limit)
 

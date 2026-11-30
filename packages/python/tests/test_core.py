@@ -75,6 +75,9 @@ def test_package_root_exports_only_the_supported_surface() -> None:
     assert set(softschema.__all__) == {
         "ArtifactInvalidError",
         "ArtifactValidationResult",
+        "CollectionFile",
+        "CollectionListing",
+        "CollectionReader",
         "CollectionRecord",
         "CollectionScan",
         "CollectionSchema",
@@ -115,6 +118,7 @@ def test_package_root_exports_only_the_supported_surface() -> None:
         "repair_yaml_text",
         "resolve_bound_schema",
         "scan_collection",
+        "scan_collection_reader",
         "validate_artifact",
         "validate_semantic",
         "validate_structural",

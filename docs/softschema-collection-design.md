@@ -1,6 +1,7 @@
 # SoftSchema Collection Design
 
-**Status:** The bounded eager scan is implemented in the collection API change.
+**Status:** Bounded eager scans over filesystem paths and caller-owned readers are
+implemented in Python and TypeScript.
 The reference, streaming, and reconciliation APIs below are proposed.
 Their names describe capabilities and are subject to implementation review.
 
@@ -68,6 +69,64 @@ Their entry, per-file, and aggregate-byte limits protect the bounded call.
 The independently callable operations and the streaming implementation are follow-up
 work. They should reuse the same portable readers, binding rules, and validation states.
 [Current collection usage](softschema-guide.md#inspecting-a-collection)
+
+## Reader Contract
+
+Python’s `scan_collection_reader(reader, ...)` and TypeScript’s
+`scanCollectionReader(reader, options)` run the eager scanner over caller-owned content.
+They share parsing, schema selection, validation, repair, byte budgets, and refresh
+semantics with `scan_collection` and `scanCollection`, whose filesystem adapters retain
+their existing containment, ignore, and revision checks.
+The reader APIs are synchronous.
+Hosts own worker scheduling, cancellation, and any bridge to an asynchronous content
+provider; SoftSchema creates no event loop.
+
+| Member | Contract |
+| --- | --- |
+| `identity` | A nonempty stable string naming the source scope and effective discovery policy. Change it when either changes. |
+| `list_files(max_entries=...)` / `listFiles(maxEntries)` | Return a `CollectionListing` of regular files, terminal listing coverage, and optional problems. Inspect at most the supplied number of names, including directories and names excluded by the reader’s policy. |
+| `read_file(file, max_bytes=...)` / `readFile(file, maxBytes)` | Return the complete bytes of the listed revision, or Python `None` / TypeScript `null` if it is unavailable or changed. Respect the byte limit before allocating or reading content. |
+
+A `CollectionFile` holds `path`, `fingerprint`, and `size`. The path is a nonempty
+scope-relative POSIX spelling with no empty, `.` or `..` segments or NUL. Other filename
+characters are literal; the scanner does not resolve these names on the host filesystem.
+The reader maps each logical path to its own content identity and enforces containment.
+Schema pointers keep the portable metadata rules, including refusal of absolute and
+Windows-style pointers.
+The fingerprint is a nonempty opaque string that changes whenever bytes may have
+changed. The size is a nonnegative safe integer counting the complete file’s bytes.
+Unknown sizes belong in listing problems with incomplete coverage, rather than a
+fabricated zero.
+
+A `CollectionListing` has `files`, `complete`, and `problems` (optional in TypeScript).
+Problems have `path` and `code` strings.
+The scanner retains at most the entry limit’s number of listing problems, followed by
+one root `problem_limit` summary if more were reported; a cut diagnostic list makes the
+scan incomplete. The reader owns its hidden-file, ignore, symlink, and other discovery
+policy. It must set `complete` false if listing stops early or any part of the scope
+cannot be enumerated.
+The scanner rejects duplicate paths and oversized returned listings, selects its
+supported artifact extensions, and sorts files by logical path.
+It cannot enforce a provider’s work bound after that work has happened: the callback
+must honor the entry limit during traversal.
+
+The scanner applies per-file and aggregate byte limits before calling `read_file`. Each
+call’s limit is the listed size, which can be zero.
+A missing response, a byte length different from that size, or invalid UTF-8 produces
+`file_unreadable` and makes the scan incomplete.
+The reader must also check the fingerprint or use an immutable reference: equal byte
+length alone cannot establish a revision.
+Reader programming errors and cancellation exceptions propagate to the caller.
+
+An incomplete scan can bind an explicit schema pointer whose target was read, but cannot
+establish a unique-contract fallback.
+A complete listing can establish removals even if the byte budget prevented reading all
+listed files. Incomplete listings preserve known membership for reconciliation.
+Pass `previous` to reuse unchanged inputs only within the same reader identity and scan
+bounds; changing discovery policy requires changing the identity.
+A changed schema invalidates affected verdicts without rereading unchanged records.
+Snapshots are runtime-local, versioned caches.
+A rejected snapshot version is a cache miss: perform a fresh scan.
 
 ## Scanning and Reconciliation
 

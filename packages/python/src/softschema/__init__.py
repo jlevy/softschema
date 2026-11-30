@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from softschema._portable import yaml_parser_mode
 from softschema.collection import (
+    CollectionFile,
+    CollectionListing,
+    CollectionReader,
     CollectionRecord,
     CollectionScan,
     CollectionSchema,
     scan_collection,
+    scan_collection_reader,
 )
 from softschema.compile import CompileResult, compile_model
 from softschema.conform import ConformResult, conform_artifact
@@ -54,6 +58,9 @@ from softschema.validate import (
 __all__ = [
     "ArtifactInvalidError",
     "ArtifactValidationResult",
+    "CollectionFile",
+    "CollectionListing",
+    "CollectionReader",
     "CollectionRecord",
     "CollectionScan",
     "CollectionSchema",
@@ -94,6 +101,7 @@ __all__ = [
     "repair_yaml_text",
     "resolve_bound_schema",
     "scan_collection",
+    "scan_collection_reader",
     "validate_artifact",
     "validate_semantic",
     "validate_structural",

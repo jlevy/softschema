@@ -42,7 +42,36 @@ import {
 export type RecordState = "valid" | "repaired" | "invalid" | "unbound" | "unreadable" | "malformed";
 const SCHEMA_SUFFIXES = [".schema.yaml", ".schema.yml", ".schema.json"];
 const ARTIFACT_SUFFIXES = new Set([".md", ".yaml", ".yml", ".json"]);
-const SNAPSHOT_VERSION = 3;
+const SNAPSHOT_VERSION = 4;
+
+function isArtifactPath(path: string): boolean {
+  const name = (path.split("/").at(-1) ?? "").toLowerCase();
+  return [...ARTIFACT_SUFFIXES].some((suffix) => name.endsWith(suffix) && name !== suffix);
+}
+
+/** One regular file in the reader's logical relative POSIX namespace. */
+export interface CollectionFile {
+  readonly path: string;
+  readonly fingerprint: string;
+  readonly size: number;
+}
+
+/** A bounded listing; incomplete discovery cannot establish removals or unique binding. */
+export interface CollectionListing {
+  readonly files: readonly CollectionFile[];
+  readonly complete: boolean;
+  readonly problems?: readonly ScanProblem[];
+}
+
+/** Synchronous caller-owned content; see the collection design's reader contract. */
+export interface CollectionReader {
+  /** Stable identity of the root and effective discovery policy. */
+  readonly identity: string;
+  /** Inspect at most maxEntries names, reporting interrupted discovery as incomplete. */
+  listFiles(maxEntries: number): CollectionListing;
+  /** Return the complete listed revision within maxBytes, or null if unavailable or changed. */
+  readFile(file: CollectionFile, maxBytes: number): Uint8Array | null;
+}
 
 export interface CollectionSchema {
   path: string;
@@ -66,7 +95,7 @@ export interface CollectionRecord {
   envelope?: string | null;
 }
 
-interface ScanProblem {
+export interface ScanProblem {
   path: string;
   code: string;
 }
@@ -154,7 +183,7 @@ function sameFile(a: Stats, b: Stats): boolean {
   );
 }
 
-function boundedRead(path: string, expected: Stats): string {
+function boundedRead(path: string, expected: Stats): Uint8Array {
   const fd = openSync(
     path,
     constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK,
@@ -174,7 +203,7 @@ function boundedRead(path: string, expected: Stats): string {
     if (offset !== before.size || !sameFile(before, fstatSync(fd))) {
       throw new Error("file changed during scan");
     }
-    return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, offset));
+    return buffer.subarray(0, offset);
   } finally {
     closeSync(fd);
   }
@@ -459,8 +488,57 @@ export function scanCollection(input: string, options: CollectionOptions = {}): 
   } catch {
     throw new Error("collection root must be a directory");
   }
+  const statuses = new Map<string, Stats>();
+  const reader: CollectionReader = {
+    identity: `filesystem:${root}`,
+    listFiles(maxEntries) {
+      const problems: ScanProblem[] = [];
+      const listing = walk(root, maxEntries, options.ignore, problems);
+      const files = [...listing.files].map(([path, status]) => {
+        statuses.set(path, status);
+        return {
+          path,
+          fingerprint: [status.dev, status.ino, status.size, status.mtimeMs, status.ctimeMs].join(
+            ":",
+          ),
+          size: status.size,
+        };
+      });
+      return { files, complete: listing.complete, problems };
+    },
+    readFile(file) {
+      const fullPath = join(root, file.path);
+      try {
+        if (realpathSync(fullPath) !== fullPath) return null;
+        return boundedRead(fullPath, statuses.get(file.path) as Stats);
+      } catch {
+        return null;
+      }
+    },
+  };
+  return scanReader(reader, options);
+}
+
+export type CollectionReaderOptions = Omit<CollectionOptions, "ignore" | "ignoreId">;
+
+/** Scan caller-owned content with the filesystem scanner's binding and refresh semantics. */
+export function scanCollectionReader(
+  reader: CollectionReader,
+  options: CollectionReaderOptions = {},
+): CollectionScan {
+  return scanReader(reader, options);
+}
+
+function scanReader(reader: CollectionReader, options: CollectionOptions): CollectionScan {
+  const { maxEntries = 50_000, maxFileBytes = 1024 ** 2, maxTotalBytes = 64 * 1024 ** 2 } = options;
+  if (![maxEntries, maxFileBytes, maxTotalBytes].every((n) => Number.isSafeInteger(n) && n > 0)) {
+    throw new Error("collection bounds must be positive safe integers");
+  }
+  if (typeof reader.identity !== "string" || !reader.identity) {
+    throw new Error("collection reader identity must be a nonempty string");
+  }
   const scope = JSON.stringify([
-    root,
+    reader.identity,
     Boolean(options.ignore),
     options.ignoreId ?? null,
     maxEntries,
@@ -476,34 +554,61 @@ export function scanCollection(input: string, options: CollectionOptions = {}): 
   const knownStamps = new Map(previous?.knownStamps);
   const priorRecords = new Map(previous?.records.map((record) => [record.path, record]));
   const scanned = new Map<string, ScannedFile>();
-  const problems: ScanProblem[] = [];
-  const discovered = walk(root, maxEntries, options.ignore, problems);
-  let complete = discovered.complete;
+  const listing = reader.listFiles(maxEntries);
+  if (
+    listing.files.length > maxEntries ||
+    new Set(listing.files.map((file) => file.path)).size !== listing.files.length
+  ) {
+    throw new Error("collection listing exceeds its entry bound or contains duplicate paths");
+  }
+  for (const file of listing.files) {
+    if (
+      !file.path ||
+      file.path.includes("\0") ||
+      file.path.split("/").some((part) => !part || part === "." || part === "..")
+    ) {
+      throw new Error("collection file path must be a normalized relative POSIX path");
+    }
+    if (typeof file.fingerprint !== "string" || !file.fingerprint) {
+      throw new Error("collection file fingerprint must be a nonempty string");
+    }
+    if (!Number.isSafeInteger(file.size) || file.size < 0) {
+      throw new Error("collection file size must be a nonnegative safe integer");
+    }
+  }
+  const files = new Map(
+    listing.files.filter((file) => isArtifactPath(file.path)).map((file) => [file.path, file]),
+  );
+  const problems = listing.problems?.slice(0, maxEntries) ?? [];
+  const problemsCut = (listing.problems?.length ?? 0) > maxEntries;
+  if (problemsCut) problems.push({ path: ".", code: "problem_limit" });
+  let complete = listing.complete && !problemsCut;
   let remaining = maxTotalBytes;
   const records: CollectionRecord[] = [];
   const schemas = new Map<string, CollectionSchema>();
   const byContract = new Map<string, Map<string, CollectionSchema>>();
-  for (const path of [...discovered.files.keys()].sort(byCodePoint)) {
-    const status = discovered.files.get(path) as Stats;
-    if (status.size > maxFileBytes) {
+  for (const path of [...files.keys()].sort(byCodePoint)) {
+    const file = files.get(path) as CollectionFile;
+    if (file.size > maxFileBytes) {
       problems.push({ path, code: "file_too_large" });
       complete = false;
       continue;
     }
-    if (status.size > remaining) {
+    if (file.size > remaining) {
       problems.push({ path, code: "total_byte_limit" });
       complete = false;
       break;
     }
-    remaining -= status.size;
-    const stamp = [status.dev, status.ino, status.size, status.mtimeMs, status.ctimeMs].join(":");
+    remaining -= file.size;
+    const stamp = file.fingerprint;
     let entry = saved.get(path);
     if (!entry || entry.stamp !== stamp) {
-      const fullPath = join(root, path);
+      const bytes = reader.readFile(file, file.size);
       let text: string;
       try {
-        if (realpathSync(fullPath) !== fullPath) throw new Error("file changed during scan");
-        text = boundedRead(fullPath, status);
+        if (bytes === null || bytes.byteLength !== file.size)
+          throw new Error("file unavailable or changed during scan");
+        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       } catch {
         problems.push({ path, code: "file_unreadable" });
         complete = false;
@@ -524,10 +629,10 @@ export function scanCollection(input: string, options: CollectionOptions = {}): 
     }
     if (entry.record) records.push(entry.record);
   }
-  const removed = discovered.complete
-    ? [...knownStamps.keys()].filter((name) => !discovered.files.has(name)).sort(byCodePoint)
+  const removed = listing.complete
+    ? [...knownStamps.keys()].filter((name) => !files.has(name)).sort(byCodePoint)
     : [];
-  const added = discovered.complete
+  const added = listing.complete
     ? [...scanned.keys()].filter((name) => !knownStamps.has(name))
     : [];
   const changed = [...scanned]
@@ -535,7 +640,7 @@ export function scanCollection(input: string, options: CollectionOptions = {}): 
     .map(([name]) => name);
   for (const name of removed) knownStamps.delete(name);
   for (const [name, entry] of scanned) {
-    if (discovered.complete || knownStamps.has(name)) knownStamps.set(name, entry.stamp);
+    if (listing.complete || knownStamps.has(name)) knownStamps.set(name, entry.stamp);
   }
   return exposeScan(
     {

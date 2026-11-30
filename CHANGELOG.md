@@ -4,7 +4,15 @@ All notable changes to softschema are documented here.
 Both the Python (PyPI) and TypeScript (npm) packages release together under the same
 version number.
 
-## v0.10.0 (Unreleased)
+## Unreleased
+
+- Python’s `scan_collection_reader` and TypeScript’s `scanCollectionReader` scan
+  caller-owned content through bounded listings and revision-safe byte reads, using the
+  existing collection validation and refresh rules.
+  The filesystem scan APIs remain available.
+  Runtime-local snapshots use a new version and must be rebuilt.
+
+## v0.10.0—2026-11-27
 
 - `softschema scan` reads a directory of Markdown, YAML, and JSON records and reports
   validation problems by path.

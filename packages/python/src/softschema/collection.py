@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
+import posixpath
 import stat
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PureWindowsPath
-from typing import Any, Literal, cast
+from typing import Any, Literal, Protocol, cast
 
 from pydantic import TypeAdapter
 
@@ -43,7 +44,63 @@ from softschema.validate import (
 RecordState = Literal["valid", "repaired", "invalid", "unbound", "unreadable", "malformed"]
 _SCHEMA_SUFFIXES = (".schema.yaml", ".schema.yml", ".schema.json")
 _ARTIFACT_SUFFIXES = frozenset({".md", ".yaml", ".yml", ".json"})
-_SNAPSHOT_VERSION = 3
+_SNAPSHOT_VERSION = 4
+
+
+def _is_artifact_path(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1].lower()
+    return any(name.endswith(suffix) and name != suffix for suffix in _ARTIFACT_SUFFIXES)
+
+
+def _nonempty_string(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+@dataclass(frozen=True)
+class CollectionFile:
+    """One regular file: a logical relative path, opaque revision, and byte size."""
+
+    path: str
+    fingerprint: str
+    size: int
+
+    def __post_init__(self) -> None:
+        if (
+            not self.path
+            or "\0" in self.path
+            or any(part in ("", ".", "..") for part in self.path.split("/"))
+        ):
+            raise ValueError("collection file path must be a normalized relative POSIX path")
+        if not _nonempty_string(self.fingerprint):
+            raise ValueError("collection file fingerprint must be a nonempty string")
+        if type(self.size) is not int or not 0 <= self.size <= MAX_SAFE_INTEGER:
+            raise ValueError("collection file size must be a nonnegative safe integer")
+
+
+@dataclass(frozen=True)
+class CollectionListing:
+    """Bounded regular files and whether the reader completely enumerated its scope."""
+
+    files: tuple[CollectionFile, ...]
+    complete: bool
+    problems: tuple[dict[str, str], ...] = ()
+
+
+class CollectionReader(Protocol):
+    """Synchronous, caller-owned content source; see the collection design contract."""
+
+    @property
+    def identity(self) -> str:
+        """Stable identity of the root and effective discovery policy."""
+        ...
+
+    def list_files(self, *, max_entries: int) -> CollectionListing:
+        """Inspect at most max_entries names; report interrupted discovery as incomplete."""
+        ...
+
+    def read_file(self, file: CollectionFile, *, max_bytes: int) -> bytes | None:
+        """Read the listed revision within max_bytes, or None when unavailable or changed."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -75,7 +132,7 @@ class CollectionRecord:
 
 @dataclass(frozen=True)
 class _ScannedFile:
-    stamp: tuple[int, ...]
+    stamp: str
     record: CollectionRecord | None = None
     record_yaml: str = ""
     schema: CollectionSchema | None = None
@@ -95,7 +152,7 @@ class CollectionScan:
     _version: int
     _scope: tuple[str, bool, str | None, int, int, int]
     _files: dict[str, _ScannedFile]
-    _known_stamps: dict[str, tuple[int, ...]]
+    _known_stamps: dict[str, str]
     _bound_records: tuple[CollectionRecord, ...]
 
     def snapshot_json(self) -> str:
@@ -147,7 +204,7 @@ def _fingerprint(status: os.stat_result) -> tuple[int, ...]:
     return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
 
 
-def _read(path: Path, status: os.stat_result, limit: int) -> str:
+def _read(path: Path, status: os.stat_result, limit: int) -> bytes:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         before = os.fstat(stream.fileno())
@@ -156,7 +213,7 @@ def _read(path: Path, status: os.stat_result, limit: int) -> str:
         data = stream.read(limit + 1)
         if len(data) > limit or _fingerprint(before) != _fingerprint(os.fstat(stream.fileno())):
             raise OSError("file changed during scan")
-    return data.decode("utf-8-sig")
+    return data
 
 
 def _walk(
@@ -297,7 +354,7 @@ def _pointer(record: CollectionRecord) -> str | None:
     ref = record.metadata.schema_ref if record.metadata is not None else None
     if ref is None or "\\" in ref or Path(ref).is_absolute() or PureWindowsPath(ref).drive:
         return None
-    relative = os.path.normpath((Path(record.path).parent / ref).as_posix()).replace(os.sep, "/")
+    relative = posixpath.normpath(posixpath.join(posixpath.dirname(record.path), ref))
     return relative if relative != ".." and not relative.startswith("../") else None
 
 
@@ -381,7 +438,7 @@ def _valid_bound(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 < value <= MAX_SAFE_INTEGER
 
 
-def _scan_file(relative: str, stamp: tuple[int, ...], data: str) -> _ScannedFile:
+def _scan_file(relative: str, stamp: str, data: str) -> _ScannedFile:
     if not relative.lower().endswith(_SCHEMA_SUFFIXES):
         record, yaml = _read_record(relative, data)
         return _ScannedFile(stamp, record=record, record_yaml=yaml)
@@ -425,43 +482,136 @@ def scan_collection(
     root = root.resolve()
     if not root.is_dir():
         raise ValueError("collection root must be a directory")
-    scope = (str(root), ignore is not None, ignore_id, max_entries, max_file_bytes, max_total_bytes)
+    return _scan_reader(
+        _FilesystemReader(root, ignore),
+        max_entries=max_entries,
+        max_file_bytes=max_file_bytes,
+        max_total_bytes=max_total_bytes,
+        previous=previous,
+        ignore=ignore is not None,
+        ignore_id=ignore_id,
+    )
+
+
+@dataclass
+class _FilesystemReader:
+    root: Path
+    ignore: Callable[[str, bool], bool] | None
+    statuses: dict[str, os.stat_result] = field(default_factory=dict)
+
+    @property
+    def identity(self) -> str:
+        return f"filesystem:{self.root}"
+
+    def list_files(self, *, max_entries: int) -> CollectionListing:
+        problems: list[dict[str, str]] = []
+        files, complete = _walk(self.root, max_entries, self.ignore, problems)
+        self.statuses = dict(files)
+        return CollectionListing(
+            tuple(
+                CollectionFile(path, ":".join(map(str, _fingerprint(status))), status.st_size)
+                for path, status in files
+            ),
+            complete,
+            tuple(problems),
+        )
+
+    def read_file(self, file: CollectionFile, *, max_bytes: int) -> bytes | None:
+        path = self.root / file.path
+        try:
+            if path.resolve(strict=True) != path:
+                return None
+            return _read(path, self.statuses[file.path], max_bytes)
+        except OSError:
+            return None
+
+
+def scan_collection_reader(
+    reader: CollectionReader,
+    *,
+    max_entries: int = 50_000,
+    max_file_bytes: int = 1024 * 1024,
+    max_total_bytes: int = 64 * 1024 * 1024,
+    previous: CollectionScan | None = None,
+) -> CollectionScan:
+    """Scan a bounded caller-owned source using the filesystem scanner's semantics.
+
+    The reader owns discovery policy, containment, and revision-safe reads. Its identity
+    must include that policy. A read returns the complete listed revision or None;
+    truncated or changed bytes must never be presented as the listed file.
+    """
+    return _scan_reader(
+        reader,
+        max_entries=max_entries,
+        max_file_bytes=max_file_bytes,
+        max_total_bytes=max_total_bytes,
+        previous=previous,
+    )
+
+
+def _scan_reader(
+    reader: CollectionReader,
+    *,
+    max_entries: int,
+    max_file_bytes: int,
+    max_total_bytes: int,
+    previous: CollectionScan | None,
+    ignore: bool = False,
+    ignore_id: str | None = None,
+) -> CollectionScan:
+    if not all(map(_valid_bound, (max_entries, max_file_bytes, max_total_bytes))):
+        raise ValueError("collection bounds must be positive safe integers")
+    if not _nonempty_string(reader.identity):
+        raise ValueError("collection reader identity must be a nonempty string")
+    scope = (reader.identity, ignore, ignore_id, max_entries, max_file_bytes, max_total_bytes)
     if previous is not None and (
         previous._version != _SNAPSHOT_VERSION
         or previous._scope != scope
-        or (ignore is not None and ignore_id is None)
+        or (ignore and ignore_id is None)
     ):
         previous = None
     saved_files = previous._files if previous is not None else {}
     known_stamps = previous._known_stamps if previous else {}
     prior_records = {record.path: record for record in previous._bound_records} if previous else {}
-    problems: list[dict[str, str]] = []
-    files, walked = _walk(root, max_entries, ignore, problems)
-    complete = walked
+    listing = reader.list_files(max_entries=max_entries)
+    if len(listing.files) > max_entries or len({file.path for file in listing.files}) != len(
+        listing.files
+    ):
+        raise ValueError("collection listing exceeds its entry bound or contains duplicate paths")
+    problems = list(listing.problems[:max_entries])
+    problems_cut = len(listing.problems) > max_entries
+    if problems_cut:
+        problems.append({"path": ".", "code": "problem_limit"})
+    files = sorted(
+        (file for file in listing.files if _is_artifact_path(file.path)),
+        key=lambda file: file.path,
+    )
+    walked = listing.complete
+    complete = walked and not problems_cut
     records: list[CollectionRecord] = []
     scanned: dict[str, _ScannedFile] = {}
     schemas: dict[str, tuple[CollectionSchema, str]] = {}
     by_contract: dict[str, dict[str, str]] = defaultdict(dict)
     remaining = max_total_bytes
-    for relative, status in files:
-        if status.st_size > max_file_bytes:
+    for file in files:
+        relative, stamp = file.path, file.fingerprint
+        if file.size > max_file_bytes:
             problems.append({"path": relative, "code": "file_too_large"})
             complete = False
             continue
-        if status.st_size > remaining:
+        if file.size > remaining:
             problems.append({"path": relative, "code": "total_byte_limit"})
             complete = False
             break
-        remaining -= status.st_size
-        stamp = _fingerprint(status)
+        remaining -= file.size
         entry = saved_files.get(relative)
         if entry is None or entry.stamp != stamp:
-            path = root / relative
+            raw = reader.read_file(file, max_bytes=file.size)
             try:
-                if path.resolve(strict=True) != path:
-                    raise OSError("file changed during scan")
-                data = _read(path, status, status.st_size)
-            except (OSError, UnicodeError):
+                if raw is None or len(raw) != file.size:
+                    raise ValueError("file unavailable or changed during scan")
+                data = raw.decode("utf-8-sig")
+            except ValueError:
                 problems.append({"path": relative, "code": "file_unreadable"})
                 complete = False
                 continue
@@ -494,7 +644,7 @@ def scan_collection(
 
     # Only a complete listing can advance membership. Byte limits can leave known
     # files unread without making them disappear.
-    listed = {name for name, _ in files}
+    listed = {file.path for file in files}
     removed = known_stamps.keys() - listed if walked else set()
     added = tuple(name for name in scanned if name not in known_stamps) if walked else ()
     next_known = {name: stamp for name, stamp in known_stamps.items() if name not in removed}
