@@ -3,9 +3,9 @@ type: is
 id: is-01m8hmvv2m7fedqtpvvreeajx0
 title: Scan collections through a bounded reader interface
 kind: feature
-status: in_progress
+status: closed
 priority: 1
-version: 6
+version: 7
 spec_path: docs/softschema-collection-design.md
 refs:
   - kind: pr
@@ -17,10 +17,10 @@ dependencies: []
 hold: null
 hold_until: null
 created_at: 2026-11-28T17:57:19.058Z
-updated_at: 2026-11-28T18:16:17.232Z
+updated_at: 2026-11-30T20:07:05.146Z
 started_at: 2026-11-28T17:57:52.131Z
-closed_at: null
-close_reason: null
+closed_at: 2026-11-30T20:07:05.145Z
+close_reason: "SoftSchema #81 merged and the bounded reader shipped as 0.11.0. Verified the published Python and TypeScript CLIs."
 resolution: null
 duplicate_of: null
 ---
