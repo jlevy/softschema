@@ -6,6 +6,8 @@ version number.
 
 ## Unreleased
 
+## v0.11.0—2026-11-30
+
 - Python’s `scan_collection_reader` and TypeScript’s `scanCollectionReader` scan
   caller-owned content through bounded listings and revision-safe byte reads, using the
   existing collection validation and refresh rules.
